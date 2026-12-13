@@ -39,12 +39,14 @@ export const FIXED_ENCODERS={
     note:independentFrequencyNote}
 };
 export const ENCODERS={xyz:'三维球坐标',sh:'全球实球谐',slepian:'区域 Slepian + 低阶全球球谐',
+  tte_pe:'TTE · 可学习 Voronoi PE',tte:'TTE · 最终嵌入',
   ...Object.fromEntries(Object.entries(FIXED_ENCODERS).map(([id,definition])=>[id,definition.label]))};
 export function configurationName(config) {
   if(config.encoder==='slepian')return config.global_degree>=0?'区域 Slepian + 低阶全球球谐':'区域 Slepian（全球分支关闭）';
   return ENCODERS[config.encoder];
 }
 export function encoderDefaults(encoder,catalog={}) {
+  if(['tte','tte_pe'].includes(encoder))return {encoder};
   const common={encoder,degree:encoder==='sh'?8:31,center:[110,35],radius:30,global_degree:['xyz','sh'].includes(encoder)||FIXED_ENCODERS[encoder]?-1:3,rank_tolerance:1e-9};
   const specific=encoder==='slepian'?{selection:'k',k:64,threshold:.05}:FIXED_ENCODERS[encoder]?.defaults??{};
   return structuredClone({...common,...specific,...catalog.defaults?.[encoder]});
@@ -52,7 +54,7 @@ export function encoderDefaults(encoder,catalog={}) {
 export function createState(catalog={}) {
   return {schemaVersion:1,grid:{nlat:32,nlon:64},band:{min:8,max:16},
     slots:{a:{config:encoderDefaults('slepian',catalog),anchor:{lon:110,lat:35},channel:0},b:{config:encoderDefaults('sh',catalog),anchor:{lon:110,lat:35},channel:0}},
-    view:{mode:'point',layer:'kernel',response:'raw_similarity',profile:'raw_similarity',cameraLinked:true,anchorLinked:true,colorsLocked:true,showRegion:false,showCenters:false,showNeighborhood:true},inspect:'a'};
+    view:{mode:'point',layer:'kernel',response:'raw_similarity',profile:'raw_similarity',geometryMetric:'resolution',geometryStep:2,geometryGrid:16,cameraLinked:true,anchorLinked:true,colorsLocked:true,showRegion:false,showCenters:false,showNeighborhood:true},inspect:'a'};
 }
 export function prepareConfigEdit(previous,next,channel) {
   const config=structuredClone(next);
@@ -79,18 +81,18 @@ export function parseWorkspace(text) {
   for(const id of ['a','b']) {
     const slot=object(s.slots[id],id),c=object(slot.config,`${id}.config`),p=object(slot.anchor,`${id}.anchor`);
     choice(c.encoder,Object.keys(ENCODERS),'编码器');const fixed=FIXED_ENCODERS[c.encoder];
-    number(c.degree,'degree',0,fixed?48:Infinity,true);
+    if(!['tte','tte_pe'].includes(c.encoder))number(c.degree,'degree',0,fixed?48:Infinity,true);
     if(fixed) {
       for(const {name,min,max,step} of fixed.parameters)number(c[name],name,typeof min==='string'?c[min]:min,max,step!=='any');
       if(c.global_degree!==undefined && c.global_degree!==-1)throw new Error(`${fixed.label} 不支持全球球谐拼接。`);
       if(c.encoder==='rbf')choice(c.center_layout,['global','cap'],'RBF 中心布局');
     }
-    if(!fixed || c.center!==undefined) {
+    if(!['tte','tte_pe'].includes(c.encoder)&&(!fixed || c.center!==undefined)) {
       numericArray(c.center,'center',2);number(c.center[0],'中心经度',-180,180);number(c.center[1],'中心纬度',-90,90);
     }
-    if(!fixed || c.radius!==undefined)number(c.radius,'球冠半径',.1,180);
-    if(!fixed)number(c.global_degree,'global_degree',-1,8,true);
-    number(c.rank_tolerance,'rank_tolerance',1e-14,1e-3);
+    if(!['tte','tte_pe'].includes(c.encoder)&&(!fixed || c.radius!==undefined))number(c.radius,'球冠半径',.1,180);
+    if(!fixed&&!['tte','tte_pe'].includes(c.encoder))number(c.global_degree,'global_degree',-1,8,true);
+    if(!['tte','tte_pe'].includes(c.encoder))number(c.rank_tolerance,'rank_tolerance',1e-14,1e-3);
     if(c.encoder==='slepian') { choice(c.selection,['k','threshold','shannon'],'选择规则');if(c.selection==='k')number(c.k,'K',1,Infinity,true);if(c.selection==='threshold')number(c.threshold,'集中度阈值',0,1); }
     number(p.lon,'锚点经度',-180,180);number(p.lat,'锚点纬度',-90,90);number(slot.channel,'通道',0,Infinity,true);
     if(slot.camera) {
@@ -100,13 +102,19 @@ export function parseWorkspace(text) {
     }
   }
   if(s.view.mode===undefined)s.view.mode='point';
+  if(s.view.geometryMetric===undefined)s.view.geometryMetric='resolution';
+  if(s.view.geometryStep===undefined)s.view.geometryStep=2;
+  if(s.view.geometryGrid===undefined)s.view.geometryGrid=16;
   if(s.view.showNeighborhood===undefined)s.view.showNeighborhood=true;
   if(s.view.showRegion===undefined)s.view.showRegion=false;
   if(s.view.layer==='region'){s.view.layer='kernel';s.view.showRegion=true;}
   if(s.view.layer==='centers'){s.view.layer='kernel';s.view.showCenters=true;}
   if(['energy','band_energy','coordinate'].includes(s.view.layer))s.view.layer='kernel';
   s.view.response='raw_similarity';
-  choice(s.view.mode,['structure','point','local','relation'],'功能');
+  choice(s.view.mode,['structure','point','local','relation','geometry'],'功能');
+  choice(s.view.geometryMetric,['resolution','anisotropy','collision'],'几何诊断图层');
+  choice(s.view.geometryStep,[1,2,5],'几何诊断步长');
+  choice(s.view.geometryGrid,[16,24,32],'几何诊断网格');
   choice(s.view.layer,['energy','region','centers','band_energy','kernel','channel','coordinate'],'图层');choice(s.view.response,['kernel','similarity','raw_similarity'],'锚点响应');choice(s.view.profile,['kernel','similarity','raw_similarity'],'剖面响应');
   for(const key of ['cameraLinked','anchorLinked','colorsLocked','showRegion','showCenters','showNeighborhood'])if(typeof s.view[key]!=='boolean')throw new Error(`view.${key} 必须为布尔值。`);
   s.view.anchorLinked=true;s.slots.b.anchor={...s.slots.a.anchor};
@@ -118,6 +126,35 @@ export function validateEvaluation(data) {
   object(data,'API 响应');object(data.config,'config');const grid=object(data.grid,'grid');
   number(grid.nlat,'响应 nlat',1,Infinity,true);number(grid.nlon,'响应 nlon',1,Infinity,true);
   numericArray(grid.longitudes,'longitudes',grid.nlon);numericArray(grid.latitudes,'latitudes',grid.nlat);
+  if(['tte','tte_pe'].includes(data.config.encoder)) {
+    const fields=object(data.fields,'fields'),info=object(data.info,'info'),point=object(data.point,'point');
+    if(info.representation_stage!==(data.config.encoder==='tte_pe'?'voronoi_pe':'final_embedding'))
+      throw new Error('TTE 表示阶段与编码器不一致。');
+    if(info.analysis_kind!=='raw_only'||info.rank!==null||data.spectrum!==null||info.bandlimited!==null)
+      throw new Error('TTE 不适用共同空间秩与频谱。');
+    number(info.feature_count,'TTE 特征数',1,Infinity,true);
+    for(const key of ['raw_similarity','channel'])numericArray(fields[key],`fields.${key}`,grid.nlat*grid.nlon,true);
+    for(const key of ['energy','kernel','similarity','band_energy']) {
+      numericArray(fields[key],`fields.${key}`,grid.nlat*grid.nlon,true);
+      if(fields[key].some(value=>value!==null))throw new Error('TTE 不适用共同空间与频带指标。');
+    }
+    numericArray(point.features,'point.features',info.feature_count);
+    number(point.lon,'point.lon',-180,180);number(point.lat,'point.lat',-90,90);number(point.raw_norm,'point.raw_norm',0);
+    if(point.metric!==null||point.energy!==null||point.sensitivity!==null)throw new Error('TTE 不适用共同空间局部指标。');
+    const profile=object(data.profile,'profile');numericArray(profile.angles,'profile.angles');
+    numericArray(profile.raw_similarity,'profile.raw_similarity',profile.angles.length,true);
+    for(const key of ['kernel','similarity']) {
+      numericArray(profile[key],`profile.${key}`,profile.angles.length,true);
+      if(profile[key].some(value=>value!==null))throw new Error('TTE 不适用共同空间路线指标。');
+    }
+    const local=object(data.neighborhood,'neighborhood');
+    if(local.definition!=='tangent_exponential_map'||!Array.isArray(local.points)||!local.points.length)
+      throw new Error('TTE 邻域定义无效。');
+    number(local.center_index,'neighborhood.center_index',0,local.points.length-1,true);
+    local.points.forEach(sample=>{number(sample.lon,'local.lon',-180,180);number(sample.lat,'local.lat',-90,90);
+      number(sample.distance_degrees,'local.distance',0,20);if(sample.similarity!==null)number(sample.similarity,'local.similarity',-1,1);});
+    return data;
+  }
   const fields=object(data.fields,'fields');
   for(const key of ['energy','band_energy','kernel','similarity','channel'])numericArray(fields[key],`fields.${key}`,grid.nlat*grid.nlon,true);
   if(fields.raw_similarity!==undefined)numericArray(fields.raw_similarity,'fields.raw_similarity',grid.nlat*grid.nlon,true);

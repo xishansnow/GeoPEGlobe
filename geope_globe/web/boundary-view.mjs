@@ -5,12 +5,14 @@ const definitions=[
   ['赤道日界线',180,0,'dateline_plus_vs_minus_180']
 ];
 
-export function boundaryMarkers(checks) {
+export const boundaryTolerance=info=>info?.analysis_kind==='raw_only'?1e-5:1e-8;
+
+export function boundaryMarkers(checks,tolerance=1e-8) {
   if(!checks)return [];
   return definitions.map(([label,lon,lat,key])=>{
     const value=checks[`${key}_relative_difference`],norm=checks[`${key}_max_norm`];
-    const status=!Number.isFinite(value)?'unknown':Number.isFinite(norm)&&norm<1e-14?'tiny':value>1e-8?'different':'consistent';
-    return {label,lon,lat,value,norm,status};
+    const status=!Number.isFinite(value)?'unknown':Number.isFinite(norm)&&norm<1e-14?'tiny':value>tolerance?'different':'consistent';
+    return {label,lon,lat,value,norm,status,tolerance};
   });
 }
 
@@ -21,5 +23,5 @@ export function boundaryReadout(markers) {
     const value=Number.isFinite(m.value)?m.value<.001?m.value.toExponential(2):m.value.toFixed(3):'—';
     return `<div class="boundary-row"><span class="boundary-swatch ${m.status}"></span><span>${m.label}</span><strong>${names[m.status]} · ${value}</strong></div>`;
   }).join('');
-  return `<div class="boundary-readout">${rows}<p class="hint">仅这三个同点检查位置有数值；球面其他区域未检测。差值是原始 PE 向量的相对差，不是预测误差。极小幅值处不能仅按相对差判定好坏。</p></div>`;
+  return `<div class="boundary-readout">${rows}<p class="hint">仅这三个同点检查位置有数值；球面其他区域未检测。差值是原始向量的相对差，一致阈值为 ${markers[0].tolerance}；TTE 使用 float32 推理。差值不是预测误差，极小幅值处不能仅按相对差判定好坏。</p></div>`;
 }

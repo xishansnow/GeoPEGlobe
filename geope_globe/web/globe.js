@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/addons/controls/OrbitControls.js';
 import { lonLatToVector, vectorToLonLat, colorAt, capCircle, profilePath, profileArrow } from './core.mjs';
 import { decodeLand } from './geography.mjs';
-import { boundaryMarkers } from './boundary-view.mjs';
+import { boundaryMarkers, boundaryTolerance } from './boundary-view.mjs';
 import { neighborhoodVertices } from './neighborhood-view.mjs';
 import { regionInfo, centerColor } from './region-view.mjs';
 
@@ -157,12 +157,12 @@ export class Globe {
       this.dot(...config.center,0xd4efb7,.012,this.markers);
     }
     for(const center of info.centers ?? [])this.dot(center.lon,center.lat,centerColor(center),.011,this.centerGroup);
-    this.setBoundaryChecks(info.boundary_diagnostics);
+    this.setBoundaryChecks(info.boundary_diagnostics,boundaryTolerance(info));
   }
-  setBoundaryChecks(checks) {
+  setBoundaryChecks(checks,tolerance=1e-8) {
     this.clearGroup(this.boundaryGroup);
     const colors={consistent:0x71dec4,different:0xefce92,tiny:0x9b9faa,unknown:0x687b8c};
-    for(const marker of boundaryMarkers(checks))this.dot(marker.lon,marker.lat,colors[marker.status],.028,this.boundaryGroup);
+    for(const marker of boundaryMarkers(checks,tolerance))this.dot(marker.lon,marker.lat,colors[marker.status],.028,this.boundaryGroup);
   }
   showBoundaryChecks(visible) {
     this.boundaryGroup.visible=visible;

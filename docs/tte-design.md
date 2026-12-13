@@ -1,0 +1,9 @@
+# TTE comparison design
+
+Approved scope: add pretrained Tessellating the Earth (TTE) as an A/B choice for raw embedding geometry. TTE's official location-only checkpoint is loaded lazily from `MVRL/TTE` at revision `488591e726dd4b7ab53ede869286eb1e31c4df9b`; inference receives `(lat, lon)` degrees and returns the author's normalized 512-dimensional embedding. Model code is vendored from upstream at commit `2bce5e6c5a963f884ea01fe1cb8a1262a6b9efbf` under MIT terms. Torch and Hugging Face Hub are optional dependencies; a missing install or checkpoint produces an actionable API error.
+
+The TTE evaluator returns the same grid, selected point, local geodesic neighborhood, route profile, and equivalent-coordinate diagnostics as fixed encoders. Its raw cosine and individual channels are comparable as descriptive fields. It declares `analysis_kind: raw_only`; subspace kernel, whitened similarity, rank, band energy, and spherical harmonic spectrum remain unavailable. The frontend shows that distinction in captions and diagnostics, masks unsupported layers, and omits TTE from the frequency plot. Exports label TTE as a learned pretrained embedding and avoid a rank claim. No task accuracy or model training is introduced.
+
+Correction: expose the learned Voronoi PE stage separately as `tte_pe` (soft assignment weighted 384-dimensional site vectors, before semantic tokens and MLP). Retain `tte` for the authors' normalized 512-dimensional final embedding. The UI and exports must identify the stage so the comparison to fixed raw PE is explicit.
+
+Tests cover API shape, `(lon, lat)` to upstream `(lat, lon)` order, unit and zero vectors, pole/date-line equivalence, unsupported metrics, and frontend validation/labels. A real checkpoint smoke test confirms model loading and grid inference when optional dependencies are installed.

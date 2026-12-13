@@ -52,6 +52,18 @@ def test_evaluation_and_path_traversal(server):
     assert caught.value.code==404
 
 
+def test_geometry_endpoint_returns_location_resolved_fields(server):
+    request=Request(f'http://127.0.0.1:{server.server_port}/api/geometry',
+        data=json.dumps({'config':{'encoder':'xyz'},'step_degrees':2,'nlat':16}).encode(),
+        headers={'Content-Type':'application/json'})
+    with urlopen(request,timeout=15) as response:
+        result=json.load(response)
+    assert result['grid']['nlat']==16
+    assert len(result['fields']['resolution'])==512
+    assert max(result['fields']['anisotropy'])<1.001
+    assert result['summary']['mean_collision_rate']==0
+
+
 def test_paper_figure_endpoint_returns_png(server):
     base=f'http://127.0.0.1:{server.server_port}'
     sample={'config':{'encoder':'xyz'},'grid':{'nlat':16,'nlon':32},'anchor':{'lon':110,'lat':35},'band':{'min':0,'max':3}}

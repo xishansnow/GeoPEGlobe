@@ -7,7 +7,7 @@ def test_public_catalog_lists_only_supported_encoders():
     assert set(catalog()['defaults']) == {
         'grid', 'nerf', 'rbf', 'rff', 'sh', 'slepian', 'spherec',
         'spherecplus', 'spheredfs', 'spherem', 'spheremplus',
-        'theory', 'wrap', 'xyz',
+        'theory', 'tte', 'tte_pe', 'wrap', 'xyz',
     }
 
 

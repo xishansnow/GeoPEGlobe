@@ -19,6 +19,8 @@ TITLES = {
     'centers': 'Construction centers by native scale',
 }
 METHODS = {
+    'tte_pe': 'TTE learned Voronoi PE',
+    'tte': 'TTE pretrained location embedding',
     'slepian': 'Regional Slepian + low-degree global SH',
     'sh': 'Global real spherical harmonics',
     'xyz': 'Unit-sphere Cartesian coordinates',
@@ -78,6 +80,10 @@ def _method_label(config):
 
 def _config_summary(config):
     method = config['encoder']
+    if method == 'tte_pe':
+        return 'Official MVRL/TTE checkpoint | weighted Voronoi site embedding (pre-token)'
+    if method == 'tte':
+        return 'Official MVRL/TTE checkpoint | learned from satellite imagery'
     if method == 'slepian':
         center = config['center']
         text = f'L{config["degree"]} | target cap {config["radius"]}° at ({center[0]}°, {center[1]}°)'
@@ -120,6 +126,9 @@ def _domain(results, layer, locked):
 def render_publication_png(results, layer, colors_locked=True, show_region=False, show_centers=False, requests=None):
     if layer not in LAYERS or len(results) != 2:
         raise ValueError('论文图需要 A/B 两份结果和受支持的图层')
+    has_tte = any(result['config']['encoder'] in {'tte', 'tte_pe'} for result in results)
+    if has_tte and layer not in {'raw_similarity', 'channel'}:
+        raise ValueError('TTE 的共同空间图层未计算；请选择原始向量相似度或单通道')
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.figure import Figure
@@ -190,7 +199,9 @@ def render_publication_png(results, layer, colors_locked=True, show_region=False
                 f'{len(result["info"].get("centers", []))} construction centers'
             figure.text(left, .245, note, fontsize=8.5, color='#526473')
         info = result['info']
-        figure.text(left, .09, f'{info["feature_count"]} raw features | rank {info["rank"]} | '
+        rank_text = ('learned Voronoi PE' if info.get('representation_stage') == 'voronoi_pe' else
+                     'final pretrained embedding') if info.get('analysis_kind') == 'raw_only' else f'rank {info["rank"]}'
+        figure.text(left, .09, f'{info["feature_count"]} raw features | {rank_text} | '
                     f'point ({anchor["lon"]:.2f}°, {anchor["lat"]:.2f}°)', fontsize=8, color='#526473')
         if any('Nyquist' in warning or '全部采为近零' in warning for warning in info.get('warnings', [])):
             figure.text(left, .066, 'Caution: display grid may alias this field; increase grid resolution.',
@@ -199,7 +210,7 @@ def render_publication_png(results, layer, colors_locked=True, show_region=False
                    (' Colored points = construction centers.' if show_centers else '')
     figure.text(.06, .043, 'Gray = undefined / uncomputed. White point = selected location.' + overlay_note,
                 fontsize=7.5, color='#536674')
-    figure.text(.06, .018, 'Fixed PE geometry; no predictive accuracy is implied.',
+    figure.text(.06, .018, ('Raw embedding geometry (TTE is pretrained);' if has_tte else 'Fixed PE geometry;') + ' no predictive accuracy is implied.',
                 fontsize=7.5, color='#536674')
     buffer = BytesIO()
     metadata = {'Software': 'GeoPEGlobe',

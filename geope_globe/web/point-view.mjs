@@ -54,15 +54,16 @@ export function renderStructure(result,slot='a',phase='fresh') {
     return `<div class="structure-row"><span>${escape(group.label)}</span><strong>${group.items.length} 项 · 本点范数 ${escape(magnitude)}</strong></div>`;
   }).join('');
   const checks=result.info.boundary_diagnostics;
+  const tolerance=result.info.analysis_kind==='raw_only'?1e-5:1e-8;
   const checkRows=checks?[
     ['北极：经度 0° 与 90°',checks.north_pole_0_vs_90_relative_difference,checks.north_pole_0_vs_90_max_norm],
     ['南极：经度 0° 与 90°',checks.south_pole_0_vs_90_relative_difference,checks.south_pole_0_vs_90_max_norm],
     ['日界线：+180° 与 −180°',checks.dateline_plus_vs_minus_180_relative_difference,checks.dateline_plus_vs_minus_180_max_norm]
-  ].map(([name,value,norm])=>`<div class="structure-row"><span>${name}</span><strong>${norm!==undefined&&norm<1e-14?'极小幅值（谨慎）':value>1e-8?'有差异':'一致'} · ${number(value)}</strong></div>`).join(''):'';
-  const centerText=centered.length?`模板中心：${centered.reduce((sum,g)=>sum+g.items.length,0)} 个；例如 ${centered[0].items.slice(0,3).map(item=>`${item.lon.toFixed(1)}°，${item.lat.toFixed(1)}°`).join('；')}。中心配置改变空间偏好。`:'此方法的通道没有逐个空间中心；不能把亮区当作中心。';
+  ].map(([name,value,norm])=>`<div class="structure-row"><span>${name}</span><strong>${norm!==undefined&&norm<1e-14?'极小幅值（谨慎）':value>tolerance?'有差异':'一致'} · ${number(value)}</strong></div>`).join(''):'';
+  const centerText=result.info.analysis_kind==='raw_only'?'TTE 经过卫星影像监督训练；当前维度并不逐一对应 Voronoi 站点。亮区不能解释为单个构造中心。':centered.length?`模板中心：${centered.reduce((sum,g)=>sum+g.items.length,0)} 个；例如 ${centered[0].items.slice(0,3).map(item=>`${item.lon.toFixed(1)}°，${item.lat.toFixed(1)}°`).join('；')}。中心配置改变空间偏好。`:'此方法的通道没有逐个空间中心；不能把亮区当作中心。';
   const location=result.point?`${result.point.lon.toFixed(2)}°，${result.point.lat.toFixed(2)}°`:'等待计算';
   const identity=phase==='fresh'?'当前选点':phase==='error'?'上次完成选点（计算失败）':'上次完成选点（待更新）';
-  return `<section class="structure-card" data-slot="${escape(slot)}"><h3>${escape(slot.toUpperCase())} · ${escape(result.config?.encoder??'编码器')}</h3><p>${identity}：${escape(location)}。原始 ${result.info.feature_count} 维；共同空间有效秩 ${result.info.rank}。分组固定，本点范数随选点变化；不同组的原始尺度未统一，不按范数大小判好坏。</p><div>${rows}</div><p class="hint">${escape(centerText)}</p><h3>同一地理点，两种坐标写法</h3><div>${checkRows||'等待数值检查。'}</div><p class="hint">数值是原始向量差距除以两者较大的长度；不超过 10⁻⁸ 且幅值充分时标为一致。幅值小于 10⁻¹⁴ 时保留归一化差距并提示谨慎。球面几何没有日界线奇点，极点的不同经度代表同一位置。此检查只测坐标写法是否影响 PE，不评价空间分辨率或预测表现。</p></section>`;
+  return `<section class="structure-card" data-slot="${escape(slot)}"><h3>${escape(slot.toUpperCase())} · ${escape(result.config?.encoder??'编码器')}</h3><p>${identity}：${escape(location)}。原始 ${result.info.feature_count} 维；${result.info.analysis_kind==='raw_only'?(result.info.representation_stage==='voronoi_pe'?'TTE 可学习 Voronoi PE':'TTE 最终位置嵌入')+'，未计算共同空间秩。':'共同空间有效秩 '+result.info.rank+'。'}分组固定，本点范数随选点变化；不同组的原始尺度未统一，不按范数大小判好坏。</p><div>${rows}</div><p class="hint">${escape(centerText)}</p><h3>同一地理点，两种坐标写法</h3><div>${checkRows||'等待数值检查。'}</div><p class="hint">数值是原始向量差距除以两者较大的长度；不超过 ${tolerance} 且幅值充分时标为一致。幅值小于 10⁻¹⁴ 时保留归一化差距并提示谨慎。球面几何没有日界线奇点，极点的不同经度代表同一位置。此检查只测坐标写法是否影响 PE，不评价空间分辨率或预测表现。</p></section>`;
 }
 
 export function canOpenFeature(slot,current,index) {

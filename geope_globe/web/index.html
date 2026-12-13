@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080f1b">
-  <meta name="description" content="比较固定地理位置编码器的空间分配、球谐频谱和锚点响应；使用本地数值 API。">
+  <meta name="description" content="比较固定地理位置编码器与预训练 TTE 的空间相似度；使用本地数值 API。">
   <title>表示的地理 · 地理位置编码器工作台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%230e2433' stroke='%2368dbc0'/%3E%3Cellipse cx='16' cy='16' rx='6' ry='13' fill='none' stroke='%2368dbc0'/%3E%3Cpath d='M3 16h26' stroke='%2368dbc0'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./style.css">
@@ -14,7 +14,7 @@
 <body>
   <header class="topbar">
     <a class="brand" href="./" aria-label="地理位置编码器工作台首页"><span class="brand-icon">◎</span><span>表示的地理<small>LOCATION ENCODER LAB</small></span></a>
-    <div class="header-note">固定前端 · 原始 PE 与共同空间分别呈现 · 无目标标签</div>
+    <div class="header-note">固定 PE 与 TTE 可学习 Voronoi PE · 最终嵌入另列 · 无任务预测实验</div>
     <div class="export-actions">
       <span id="health" class="connection" role="status">连接本地服务…</span>
       <button id="import-json" class="quiet">导入 JSON</button><input id="json-file" type="file" accept="application/json,.json" hidden>
@@ -73,11 +73,12 @@
       </div>
         </div>
       </section>
-      <nav class="function-tabs panel" aria-label="四个观察问题">
+      <nav class="function-tabs panel" aria-label="五个观察问题">
         <button type="button" data-mode="structure" aria-pressed="false" aria-controls="structure-panel">① 编码器怎样组织 <small>全局结构与偏好</small></button>
         <button type="button" data-mode="point" aria-pressed="true" aria-controls="point-panel">② 此点的 PE 是什么 <small>原生尺度、中心与特征值</small></button>
         <button type="button" data-mode="local" aria-pressed="false" aria-controls="local-panel">③ 此点的局部变化 <small>邻域相似度与距离带</small></button>
         <button type="button" data-mode="relation" aria-pressed="false" aria-controls="relation-panel">④ 哪些地点与它相似 <small>沿路线与全球关系</small></button>
+        <button type="button" data-mode="geometry" aria-pressed="false" aria-controls="geometry-panel">⑤ 几何诊断在哪里变化 <small>全球分辨率、方向与混叠</small></button>
       </nav>
       <section id="structure-panel" class="function-panel panel" hidden><h2>编码器的整体结构</h2><p>先看特征怎样组织；右侧检查极点和日界线的同点坐标写法。球上可叠加查看区域构造范围与中心节点。</p><div class="function-grid"><div id="structure-visual-a">等待计算。</div><div id="structure-visual-b">等待计算。</div></div></section>
       <section id="point-panel" class="function-panel panel">
@@ -108,12 +109,24 @@
         <p id="profile-note" class="hint">横轴 0 公里是起点，仅显示沿球面虚线箭头方向的已有采样；断线表示未定义。</p>
       </section>
       </section>
+      <section id="geometry-panel" class="function-panel panel" hidden>
+        <h2>全球位置相关的 PE 几何诊断</h2>
+        <p>上方 A/B 地球显示冻结位置表示在不同地点的诊断值；点击地球可查看对应网格单元。选择 TTE 最终嵌入时，测量对象是完整编码器输出，而非单独 PE。无测试样本或任务标签。灰色表示无法定义。</p>
+        <div class="geometry-controls">
+          <label>地图指标 <select id="geometry-metric"><option value="resolution">局部分辨率</option><option value="anisotropy">方向各向异性</option><option value="collision">远距离混叠率</option></select></label>
+          <label>球面局部步长 <select id="geometry-step"><option value="1">1°</option><option value="2" selected>2°</option><option value="5">5°</option></select></label>
+          <label>诊断网格 <select id="geometry-grid"><option value="16" selected>16 × 32 · 快速</option><option value="24">24 × 48</option><option value="32">32 × 64</option></select></label>
+        </div>
+        <p id="geometry-note" class="hint"></p>
+        <div class="function-grid"><article><h3>A · <span id="geometry-title-a">等待编码器</span></h3><div id="geometry-visual-a">选择此功能后计算。</div></article><article><h3>B · <span id="geometry-title-b">等待编码器</span></h3><div id="geometry-visual-b">选择此功能后计算。</div></article></div>
+        <p class="hint">地区比值按 6 个等面积纬度带的局部分辨率中位数计算。若共同色标压低某侧的纹理对比度，可关闭球下方“共同色标”查看其内部变化。诊断网格只是固定球面查询位置；学习式 PE 可能受此前训练样本影响。这里的几何差异不是任务表现的地理偏差。</p>
+      </section>
       <p id="budget-note" class="comparison-note" role="status">待 API 返回实际带限、特征数与数值秩。</p>
-      <div class="science-note"><span>ⓘ</span><p>颜色帮助比较编码器如何区分位置；预测好坏仍需任务实验。灰暗遮罩表示数值未定义。数学定义与误差见当前功能详情和右侧编码器诊断。</p></div>
+      <div class="science-note"><span>ⓘ</span><p>比较 PE 本身时请选择“TTE · 可学习 Voronoi PE”；“TTE · 最终嵌入”还包含语义 token 与 MLP。TTE 经过卫星影像监督训练，固定编码器没有这一训练信号。预测好坏仍需任务实验。灰暗遮罩表示数值未定义或该指标未计算。</p></div>
     </section>
 
     <aside class="analysis-rail" aria-label="与选点位置无关的编码器诊断">
-      <section class="panel spectrum-panel"><div class="section-heading"><span class="eyebrow">HARMONIC SPECTRUM</span><h2>共同球谐频谱</h2><p>逐阶占比 Eℓ/r · 点击柱条选择单阶</p></div><div class="series-key"><span class="key-a">A</span><span class="key-b">B</span><span id="band-label">ℓ = 8–16</span></div><div id="spectrum-chart" class="chart-placeholder">等待 API 频谱。</div><p id="spectrum-status" class="fixed-status" hidden></p><div id="spectrum-summary" class="hint"></div><p class="hint">横轴为共同球谐阶 ℓ，是处理后保留表示的逐阶能量；不随查询白点移动。Slepian 模式序号不是这一横轴。</p></section>
+      <section class="panel spectrum-panel"><div class="section-heading"><span class="eyebrow">HARMONIC SPECTRUM</span><h2>共同球谐频谱</h2><p>固定编码器逐阶占比 Eℓ/r · 点击柱条选择单阶</p></div><div class="series-key"><span class="key-a">A</span><span class="key-b">B</span><span id="band-label">ℓ = 8–16</span></div><div id="spectrum-chart" class="chart-placeholder">等待 API 频谱。</div><p id="spectrum-status" class="fixed-status" hidden></p><div id="spectrum-summary" class="hint"></div><p class="hint">横轴为固定编码器处理后保留表示的逐阶能量；不随查询白点移动。TTE 未做球谐投影，不显示频谱。Slepian 模式序号不是这一横轴。</p></section>
       <section class="panel boundary-side-panel" aria-labelledby="boundary-side-title"><div class="section-heading"><span class="eyebrow">COORDINATE EQUIVALENCE</span><h2 id="boundary-side-title">极点与日界线</h2><p>同一球面点的两种经纬写法；固定三点检查，与当前选点无关。</p></div><div class="boundary-side-tabs" role="tablist" aria-label="切换编码器坐标检查"><button id="boundary-tab-a" type="button" role="tab" aria-selected="true" aria-controls="boundary-panel-a" data-boundary-tab="a">A</button><button id="boundary-tab-b" type="button" role="tab" aria-selected="false" aria-controls="boundary-panel-b" data-boundary-tab="b">B</button></div><div class="boundary-side-content"><article id="boundary-panel-a" role="tabpanel" aria-labelledby="boundary-tab-a"><h3>A · <span id="boundary-title-a">等待编码器</span></h3><div id="boundary-sidebar-a">等待计算。</div></article><article id="boundary-panel-b" role="tabpanel" aria-labelledby="boundary-tab-b" hidden><h3>B · <span id="boundary-title-b">等待编码器</span></h3><div id="boundary-sidebar-b">等待计算。</div></article></div></section>
     </aside>
   </main>

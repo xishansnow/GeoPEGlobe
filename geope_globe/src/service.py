@@ -9,6 +9,8 @@ from .torchspatial import DEFAULTS as TORCHSPATIAL_DEFAULTS
 
 DEFAULTS = {
     **TORCHSPATIAL_DEFAULTS,
+    'tte': {'encoder': 'tte'},
+    'tte_pe': {'encoder': 'tte_pe'},
     'xyz': {'encoder': 'xyz'},
     'spherecplus': {'encoder': 'spherecplus', 'degree': 31, 'frequencies': 8,
                     'min_radius': .05, 'max_radius': 1., 'global_degree': -1},
@@ -28,7 +30,8 @@ def catalog():
                 'planar_radius': [.1, 360], 'sphere_radius': [.001, 10],
                 'rff_covariance': [.01, 1000], 'rbf_width_degrees': [2, 90], 'seed': [0, 2**32-1]}},
             'tolerances': {'spectral_coverage': SPECTRAL_COVERAGE_TOLERANCE},
-            'normalization': 'dμ=dΩ/(4π)', 'purpose': '固定前端表示几何，不读取目标标签或训练模型'}
+            'normalization': 'dμ=dΩ/(4π)（固定前端）；TTE 仅原始嵌入几何',
+            'purpose': '固定前端与预训练 TTE 的表示几何；不读取目标标签或训练模型'}
 
 
 @lru_cache(maxsize=4)
@@ -50,6 +53,9 @@ def compute(body):
         identity = json.dumps(config, sort_keys=True, allow_nan=False, separators=(',', ':'))
     except (ValueError, TypeError) as exc:
         raise ValueError('配置必须由有限 JSON 数值构成') from exc
+    if config.get('encoder') in {'tte', 'tte_pe'}:
+        from .tte_encoder import evaluate_tte
+        return evaluate_tte(body)
     model = cached_model(identity)
     return evaluate(model, body.get('grid', {'nlat': 32, 'nlon': 64}),
                     body.get('anchor', {'lon': 110, 'lat': 35}),

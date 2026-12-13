@@ -3,14 +3,19 @@ import { LatestRequest, colorDomain, colorAt } from './core.mjs';
 import { ENCODERS, FIXED_ENCODERS, encoderDefaults, createState, parseWorkspace, evaluateRequest, prepareConfigEdit, configurationName, configureSelectionFields } from './state.mjs';
 import { escapeHTML as esc, format, renderSpectrum, renderProfile, sensitivityEllipse, bandlimitLabel, budgetSummary, spectrumSummary, diagnosticRows } from './charts.js';
 import { renderPointEncoding, renderStructure, canOpenFeature } from './point-view.mjs';
-import { boundaryMarkers, boundaryReadout } from './boundary-view.mjs';
+import { boundaryMarkers, boundaryReadout, boundaryTolerance } from './boundary-view.mjs';
 import { renderLocalDetails } from './local-change-view.mjs';
 import { regionInfo, centerLegend } from './region-view.mjs';
+import { GEOMETRY_METRICS, validateGeometry, geometryReadout } from './geometry-view.mjs';
 
 const $=selector=>document.querySelector(selector),$$=selector=>[...document.querySelectorAll(selector)];
 const ids=['a','b'];
+const isTte=encoder=>['tte','tte_pe'].includes(encoder);
 let state=createState(),catalog={},configTab='a',boundaryTab='a',toastTimer,manualAnchor={...state.slots.a.anchor},anchorDraftPending=false;
 const slots=Object.fromEntries(ids.map(id=>[id,{gate:new LatestRequest(),result:null,shownRequest:null,phase:'waiting',timer:null,globe:null}]));
+const geometrySlots=Object.fromEntries(ids.map(id=>[id,{gate:new LatestRequest(),result:null,signature:null,busy:false,error:null}]));
+const geometrySignature=id=>JSON.stringify([state.slots[id].config,Number($('#geometry-step').value),Number($('#geometry-grid').value)]);
+const geometryCurrent=id=>geometrySlots[id].signature===geometrySignature(id)?geometrySlots[id].result:null;
 const fieldKey=()=>state.view.layer==='kernel'?state.view.response:state.view.layer;
 const coordinate=p=>`${Math.abs(p.lon).toFixed(2)}° ${p.lon<0?'W':'E'} · ${Math.abs(p.lat).toFixed(2)}° ${p.lat<0?'S':'N'}`;
 const resultMap=()=>Object.fromEntries(ids.map(id=>[id,slots[id].result]));
@@ -25,12 +30,15 @@ function status(id,phase,message) {
 }
 function slotError(id,error) {
   const el=$(`#error-${id}`);el.textContent=error?.message??'';el.hidden=!error;
-  if(error){status(id,'error',slots[id].result?'计算失败 · 旧图':'计算失败');renderNativeViews();renderLocalViews();renderFixedDiagnostics();}
+  if(error){status(id,'error',slots[id].result&&state.view.mode!=='geometry'?'计算失败 · 旧图':'计算失败');renderNativeViews();renderLocalViews();renderFixedDiagnostics();}
 }
 function markDirty(id) {
   const slot=slots[id];slot.gate.invalidate();clearTimeout(slot.timer);
-  slotError(id,null);status(id,'dirty',slot.result?'待更新 · 旧图':'待计算');
-  renderBudget();renderInspector();renderNativeViews();renderLocalViews();renderFixedDiagnostics();
+  slotError(id,null);status(id,'dirty',slot.result&&state.view.mode!=='geometry'?'待更新 · 旧图':'待计算');
+  if(state.view.mode==='geometry' && !geometryCurrent(id)){
+    geometrySlots[id].gate.invalidate();geometrySlots[id].busy=false;geometrySlots[id].error=null;
+  }
+  renderBudget();renderInspector();renderNativeViews();renderLocalViews();renderFixedDiagnostics();if(state.view.mode==='geometry'){renderGeometryViews();renderLayers();}
 }
 function queue(id,delay=650) {
   clearTimeout(slots[id].timer);renderFixedDiagnostics();slots[id].timer=setTimeout(()=>submit(id),delay);
@@ -47,11 +55,14 @@ function renderConfig(id) {
     xyz:'三维球坐标参照。原始坐标通道与地球显示坐标轴采用各自明确约定；共同核由数值 API 计算。',
     sh:'完整实球谐前端。改变最高阶会同时改变带限与特征维数，C/r 的常数分布不代表尺度相同。',
     slepian:'球冠区域集中模式与低阶全球分支。固定 K、集中度阈值与 Shannon 规则分别选择。来源：Rao et al. (2026)。',
+    tte_pe:'TTE 的可学习球面 Voronoi PE：软分配权重加权 4096 个已学习的站点向量，得到 384 维表示；位于语义 token 与 MLP 之前。用它与固定 PE 比较空间编码结构。',
+    tte:'TTE 最终位置嵌入：可学习 Voronoi PE 之后再经过语义 token 与 MLP，得到 512 维归一化向量。它反映完整预训练编码器，不等同于单独的 PE。',
   };
   $(`#config-${id}`).innerHTML=`<form data-config-form="${id}" novalidate>
     <label>前端类型<select name="encoder" data-value="encoder">${Object.entries(ENCODERS).map(([key,label])=>option(key,label,c.encoder)).join('')}</select></label>
     <p class="encoder-description">${esc(fixed?.description??descriptions[c.encoder])}</p>
-    ${c.encoder!=='xyz'?`<label>${fixed?'频谱分析截断 L':regional?'区域最高阶 L':'最高球谐阶 L'}${numeric('degree',c.degree,{min:0,max:degreeMax})}</label>`:''}
+    ${!['xyz','tte','tte_pe'].includes(c.encoder)?`<label>${fixed?'频谱分析截断 L':regional?'区域最高阶 L':'最高球谐阶 L'}${numeric('degree',c.degree,{min:0,max:degreeMax})}</label>`:''}
+    ${isTte(c.encoder)?`<p class="config-subnote">官方 MVRL/TTE 预训练权重 · ${c.encoder==='tte_pe'?'384 维 Voronoi 站点表示':'512 维最终嵌入'}。首次使用需安装可选依赖并下载权重。球谐频谱、共同空间秩与白化指标未计算。来源：Cher et al.，ECCV 2026。</p>`:''}
     ${fixed?`<div class="config-group">${fixed.parameters.map(({name,label,min,max,step})=>`<label>${esc(label)}${numeric(name,c[name],{min:typeof min==='string'?c[min]:min,max,step})}</label>`).join('')}
       <p class="config-subnote">${esc(fixed.note)} 通常非有限带限，无全球球谐拼接。分析截断仅用于球谐频谱及分带投影，不改变原式空间图、核与原始通道。未覆盖尾部单独披露。来源：TorchSpatial 固定实现。</p></div>`:''}
     ${c.encoder==='rbf'?`<label>合成中心布局<select name="center_layout" data-value="center_layout">${option('global','全球合成布局',c.center_layout)}${option('cap','球冠合成布局',c.center_layout)}</select></label>`:''}
@@ -61,7 +72,7 @@ function renderConfig(id) {
       <label data-selection="k" ${c.selection!=='k'?'hidden':''}>区域模式数 K${numeric('k',c.k??64,{min:1,max:256})}</label>
       <label data-selection="threshold" ${c.selection!=='threshold'?'hidden':''}>集中度阈值 τ${numeric('threshold',c.threshold??.05,{min:0,max:1,step:'any'})}</label>
       <p class="config-subnote">模式序号不是球谐频率。实际保留数以返回值为准。</p></div>`:''}
-    <label>相对奇异值秩阈值${numeric('rank_tolerance',c.rank_tolerance,{min:1e-14,max:1e-3,step:'any'})}</label>
+    ${isTte(c.encoder)?'':`<label>相对奇异值秩阈值${numeric('rank_tolerance',c.rank_tolerance,{min:1e-14,max:1e-3,step:'any'})}</label>`}
     <label>原始通道索引（从 0 起）${numeric('channel',state.slots[id].channel,{min:0})}</label><p id="channel-description-${id}" class="channel-description"></p>
     <div class="button-pair"><button type="submit" class="accent-outline">计算 ${id.toUpperCase()}</button><button type="button" data-reset="${id}" class="quiet">恢复预设</button></div>
     <p class="hint">有效参数编辑后自动更新。计算期间保留旧图。</p>
@@ -103,8 +114,14 @@ function handleConfigInput(id,event) {
 function changeEncoder(id,encoder) {
   markDirty(id);const previous=state.slots[id].config;
   const next=encoderDefaults(encoder,catalog);
-  state.slots[id].config={...next,center:[...(previous.center??next.center)],radius:previous.radius??next.radius};state.slots[id].channel=0;
-  renderConfig(id);queue(id,150);
+  state.slots[id].config=isTte(encoder)?next:{...next,center:[...(previous.center??next.center)],radius:previous.radius??next.radius};state.slots[id].channel=0;
+  renderConfig(id);
+  if(state.view.mode==='geometry'){
+    const diagnostic=geometrySlots[id];diagnostic.gate.invalidate();diagnostic.result=null;
+    diagnostic.signature=null;diagnostic.busy=false;diagnostic.error=null;
+    renderGeometryViews();renderLayers();
+  }
+  queue(id,150);
 }
 function readShared(report=false) {
   const controls=[$('#grid-size'),$('#band-min'),$('#band-max')];
@@ -121,18 +138,20 @@ async function submit(id) {
   if(applyPendingAnchor())return;
   if(!readShared() || !readConfig(id))return;
   renderFixedDiagnostics();
-  const request=currentRequest(id);slotError(id,null);status(id,'pending',slot.result?'计算中 · 旧图':'计算中');renderBudget();renderInspector();
+  const request=currentRequest(id);slotError(id,null);status(id,'pending',slot.result&&state.view.mode!=='geometry'?'计算中 · 旧图':'计算中');renderBudget();renderInspector();
   await slot.gate.run(signal=>evaluateRequest(request,signal),result=>{
     slot.result=result;slot.shownRequest={...request,config:structuredClone(result.config)};
     state.slots[id].config=structuredClone(result.config);status(id,'fresh','已更新');slotError(id,null);
     slot.globe?.setModel(result.config,result.info);slot.globe?.setAnchor(request.anchor,result.profile.angles);
     slot.globe?.setNeighborhood(result.neighborhood);
     renderConfig(id);renderAll();
+    if(state.view.mode==='geometry')requestGeometry(id);
   },error=>{slotError(id,error);renderBudget();renderInspector();});
 }
 function setAnchor(id,point,locate=false) {
   anchorDraftPending=false;manualAnchor={lon:point.lon,lat:point.lat};
   for(const target of ids){markDirty(target);state.slots[target].anchor={lon:point.lon,lat:point.lat};if(locate)slots[target].globe?.locate(point);queue(target,120);}
+  if(state.view.mode==='geometry')renderGeometryViews();
   state.inspect=id;renderInspectTabs();updateAnchorInputs();
 }
 function handleAnchorInput() {anchorDraftPending=true;ids.forEach(markDirty);}
@@ -183,7 +202,7 @@ function openMapExplorer() {
 function renderMode() {
   const mode=state.view.mode??'point';
   $$('[data-mode]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.mode===mode)));
-  for(const key of ['structure','point','local','relation'])$(`#${key}-panel`).hidden=key!==mode;
+  for(const key of ['structure','point','local','relation','geometry'])$(`#${key}-panel`).hidden=key!==mode;
 }
 function activateMode(mode) {
   state.view.mode=mode;
@@ -193,7 +212,45 @@ function activateMode(mode) {
     if(mode==='local'){state.view.showNeighborhood=true;$('#show-neighborhood').checked=true;}
   }
   renderMode();
-  if(relationship)renderLayers();
+  renderLayers();
+  if(mode==='geometry')ids.forEach(requestGeometry);
+}
+async function requestGeometry(id) {
+  const slot=slots[id],diagnostic=geometrySlots[id];
+  if(state.view.mode!=='geometry'||slot.phase!=='fresh'||!slot.result)return;
+  const signature=geometrySignature(id);
+  if(diagnostic.signature===signature && (diagnostic.result||diagnostic.busy))return;
+  diagnostic.signature=signature;diagnostic.result=null;diagnostic.error=null;diagnostic.busy=true;
+  renderGeometryViews();renderLayers();
+  const request={config:structuredClone(slot.result.config),step_degrees:Number($('#geometry-step').value),nlat:Number($('#geometry-grid').value)};
+  await diagnostic.gate.run(async signal=>{
+    const response=await fetch('/api/geometry',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(request),signal});
+    const body=await response.json();
+    if(!response.ok||body.error)throw new Error(body.error??`几何诊断失败（HTTP ${response.status}）`);
+    return validateGeometry(body);
+  },result=>{diagnostic.result=result;diagnostic.busy=false;renderGeometryViews();renderLayers();},
+  error=>{diagnostic.busy=false;diagnostic.error=error.message;renderGeometryViews();renderLayers();});
+}
+function renderGeometryViews() {
+  const metric=$('#geometry-metric').value;
+  $('#geometry-note').textContent=GEOMETRY_METRICS[metric].note;
+  for(const id of ids) {
+    const diagnostic=geometrySlots[id],result=geometryCurrent(id),point=state.slots[id].anchor;
+    $(`#geometry-title-${id}`).textContent=configurationName(result?.config??state.slots[id].config);
+    const element=$(`#geometry-visual-${id}`);
+    if(!result){element.textContent=diagnostic.error??(diagnostic.busy?'正在计算全球几何诊断…':'等待当前编码器计算。');continue;}
+    const selected=geometryReadout(result,point,metric),summary=result.summary;
+    const displayed=selected.value===null?'未定义':format(selected.value,4);
+    const latitudeEdges=Array.from({length:7},(_,index)=>Math.round(Math.asin(-1+index/3)*180/Math.PI));
+    element.innerHTML=`<div class="geometry-readout"><p>所选网格单元：${esc(selected.cellLon.toFixed(2))}°，${esc(selected.cellLat.toFixed(2))}°</p>
+      ${metricRow(GEOMETRY_METRICS[metric].label,displayed)}
+      ${metricRow('6 个等面积纬度带分辨率比',summary.region_resolution_ratio===null?'未定义':format(summary.region_resolution_ratio,3))}
+      ${metricRow('全球局部分辨率 P90 / P10',summary.resolution_p90_p10_ratio===null?'未定义':format(summary.resolution_p90_p10_ratio,3))}
+      ${metricRow('方向不可辨比例',`${(summary.undefined_anisotropy_fraction*100).toFixed(1)}%`)}
+      ${metricRow('全球平均远距离混叠率',summary.mean_collision_rate===null?'未定义':`${(summary.mean_collision_rate*100).toFixed(2)}%`)}
+      <div class="latitude-bands" aria-label="等面积纬度带分辨率，从南到北">${summary.latitude_band_resolution.map((value,index)=>`<div><span>${latitudeEdges[index]}° 至 ${latitudeEdges[index+1]}°</span><meter min="0" max="${Math.max(2,...summary.latitude_band_resolution)}" value="${value}"></meter><strong>${format(value,3)}</strong></div>`).join('')}</div>
+      <p class="hint">局部步长 ${summary.step_degrees}°；远距离阈值 ${summary.far_degrees}°。选点数值来自地图单元中心。</p></div>`;
+  }
 }
 function renderLocalViews() {
   for(const id of ids) {
@@ -210,7 +267,7 @@ function renderBoundarySidebar() {
     $(`#boundary-title-${id}`).textContent=configurationName(result?.config??state.slots[id].config);
     const oldConfig=result&&JSON.stringify(result.config)!==JSON.stringify(state.slots[id].config);
     $(`#boundary-sidebar-${id}`).innerHTML=result?
-      `${oldConfig?'<p class="hint">显示上次完成的旧配置；当前编码器参数待更新。</p>':''}${boundaryReadout(boundaryMarkers(result.info.boundary_diagnostics))}`:
+      `${oldConfig?'<p class="hint">显示上次完成的旧配置；当前编码器参数待更新。</p>':''}${boundaryReadout(boundaryMarkers(result.info.boundary_diagnostics,boundaryTolerance(result.info)))}`:
       '<p class="hint">等待编码器的同点坐标检查。</p>';
   }
 }
@@ -232,6 +289,39 @@ function renderNativeViews() {
   $('#point-view-status').textContent=messages.join('；');
 }
 function renderLayers() {
+  if(state.view.mode==='geometry'){
+    const metric=$('#geometry-metric').value,results=ids.map(geometryCurrent);
+    const all=results.flatMap(result=>result?.fields[metric]??[]).filter(value=>value!==null).sort((a,b)=>a-b);
+    const domain=all.length?[0,Math.max(all[Math.floor(.95*(all.length-1))],1e-12)]:[0,1];
+    for(const id of ids){
+      const result=geometryCurrent(id),globe=slots[id].globe;
+      const shown=slots[id].result;
+      $(`#title-${id}`).textContent=configurationName(result?.config??state.slots[id].config);
+      $(`#subtitle-${id}`).textContent=result&&shown?
+        `${bandlimitLabel(shown.info)} · ${shown.info.feature_count} 维 · 几何诊断已更新`:
+        slots[id].phase==='error'?'当前编码器计算失败':
+        slots[id].phase==='fresh'?'正在计算当前编码器的几何诊断':'等待当前编码器结果';
+      $(`#coordinate-${id}`).textContent=coordinate(state.slots[id].anchor);
+      if(result){
+        const own=result.fields[metric].filter(value=>value!==null).sort((a,b)=>a-b);
+        const scale=state.view.colorsLocked?domain:[0,Math.max(own[Math.floor(.95*(own.length-1))]??1,1e-12)];
+        globe?.setField(result.fields[metric],result.grid,scale,false);slots[id].domain=scale;
+        const legend=$(`#legend-${id}`),canvas=legend.querySelector('canvas'),ctx=canvas.getContext('2d');
+        canvas.hidden=false;legend.querySelector('.legend-min').hidden=false;legend.querySelector('.legend-max').hidden=false;
+        for(let i=0;i<canvas.width;i++){const value=scale[0]+(scale[1]-scale[0])*i/(canvas.width-1);ctx.fillStyle=`rgb(${colorAt(value,scale,false).join(',')})`;ctx.fillRect(i,0,1,canvas.height);}
+        legend.querySelector('.legend-min').textContent=format(scale[0]);legend.querySelector('.legend-max').textContent=format(scale[1]);
+        legend.querySelector('.legend-label').textContent=`${state.view.colorsLocked?'共同':'独立'}色标 · ${GEOMETRY_METRICS[metric].label} · 95% 分位截断`;
+      }else {
+        globe?.clearField();
+        const legend=$(`#legend-${id}`);legend.querySelector('.legend-label').textContent='等待几何诊断';
+        legend.querySelector('.legend-min').textContent='—';legend.querySelector('.legend-max').textContent='—';
+      }
+      globe?.showBoundaryChecks(false);globe?.showRegion(false);globe?.showCenters(false);globe?.showNeighborhood(false);
+      $(`#boundary-readout-${id}`).hidden=true;
+      const caption=$(`#globe-${id} .globe-caption`);if(caption)caption.textContent=result?`当前：${GEOMETRY_METRICS[metric].label} · 点击查看网格单元`:'等待位置几何诊断';
+    }
+    return;
+  }
   const key=fieldKey(),coordinateMode=key==='coordinate',signed=['kernel','similarity','raw_similarity','channel'].includes(key);
   const common=coordinateMode?[0,1]:['similarity','raw_similarity'].includes(key)?[-1,1]:colorDomain(ids.map(id=>slots[id].result?.fields[key]),signed);
   const labels={region:'区域构造范围',centers:'中心节点',energy:'固定表示强度 C/r · 非性能',band_energy:'所选频带的分布 Cᵦ/Eᵦ',kernel:'共同空间核幅度 k',similarity:'共同空间相似度 ρ',raw_similarity:'原始 PE 余弦相似度',channel:'单个原始特征 φᵢ',coordinate:'同点坐标检查'};
@@ -241,6 +331,7 @@ function renderLayers() {
   $('#center-layer-legend').hidden=!state.view.showCenters;
   for(const id of ids) {
     const result=slots[id].result;if(!result)continue;
+    const tteUnavailable=result.info.analysis_kind==='raw_only'&&!['raw_similarity','channel'].includes(key)&&!coordinateMode;
     const domain=coordinateMode?[0,1]:state.view.colorsLocked?common:['similarity','raw_similarity'].includes(key)?[-1,1]:colorDomain([result.fields[key]],signed);
     slots[id].domain=domain;
     if(coordinateMode)slots[id].globe?.clearField();else slots[id].globe?.setField(result.fields[key],result.grid,domain,signed);
@@ -248,7 +339,7 @@ function renderLayers() {
     slots[id].globe?.showRegion?.(!coordinateMode&&state.view.showRegion);
     slots[id].globe?.showCenters(!coordinateMode&&state.view.showCenters);
     slots[id].globe?.showNeighborhood(!coordinateMode&&key==='raw_similarity'&&state.view.showNeighborhood);
-    const caption=$(`#globe-${id} .globe-caption`);if(caption)caption.textContent=coordinateMode?'当前：三个同点检查 · 点击仍可换选点':key==='raw_similarity'?'当前：原始 PE 相似度 · 小点为选点周边 2° 网格':(['similarity'].includes(key)?'当前：与白点有多像 · 点击可换选点':key==='energy'?'当前：固定表示强度 · 亮区不随白点移动':`当前：${labels[key]} · 拖动旋转`);
+    const caption=$(`#globe-${id} .globe-caption`);if(caption)caption.textContent=tteUnavailable?'当前指标不适用于 TTE · 请选择原始向量相似度':coordinateMode?'当前：三个同点检查 · 点击仍可换选点':key==='raw_similarity'?'当前：原始向量相似度 · 小点为选点周边 2° 网格':(['similarity'].includes(key)?'当前：与白点有多像 · 点击可换选点':key==='energy'?'当前：固定表示强度 · 亮区不随白点移动':`当前：${labels[key]} · 拖动旋转`);
     const legend=$(`#legend-${id}`),canvas=legend.querySelector('canvas'),ctx=canvas.getContext('2d');
     const numeric=!coordinateMode;
     canvas.hidden=!numeric;legend.querySelector('.legend-min').hidden=!numeric;legend.querySelector('.legend-max').hidden=!numeric;
@@ -256,14 +347,14 @@ function renderLayers() {
     legend.querySelector('.legend-min').textContent=numeric?format(domain[0]):'';legend.querySelector('.legend-max').textContent=numeric?format(domain[1]):'';
     const shown=slots[id].shownRequest,detail=key==='band_energy'?` · ℓ ${shown.band.min}–${shown.band.max}`:key==='channel'?` · i=${shown.channel}`:'';
     const incomplete=key==='band_energy'&&result.info.band_complete===false?' · 超出分析截断，未计算':'';
-    legend.querySelector('.legend-label').textContent=coordinateMode?'点色：绿一致 · 橙有差异 · 灰极小幅值':`${state.view.colorsLocked?'共同':'独立'}色标 · ${labels[key]}${detail}${incomplete}`;
+    legend.querySelector('.legend-label').textContent=coordinateMode?'点色：绿一致 · 橙有差异 · 灰极小幅值':tteUnavailable?'TTE：此共同空间指标未计算':`${state.view.colorsLocked?'共同':'独立'}色标 · ${labels[key]}${detail}${incomplete}`;
     $(`#scale-legend-${id}`).innerHTML=`<b>${id.toUpperCase()}</b> ${centerLegend(result.config,result.info.centers??[])}`;
     const readout=$(`#boundary-readout-${id}`);readout.hidden=!coordinateMode;
-    if(coordinateMode)readout.innerHTML=boundaryReadout(boundaryMarkers(result.info.boundary_diagnostics));
+    if(coordinateMode)readout.innerHTML=boundaryReadout(boundaryMarkers(result.info.boundary_diagnostics,boundaryTolerance(result.info)));
     $(`#card-${id} .globe-footer`).hidden=false;
     $(`#title-${id}`).textContent=configurationName(result.config);
     const samplingWarning=result.info.warnings?.some(v=>v.includes('Nyquist')||v.includes('全部采为近零'));
-    $(`#subtitle-${id}`).textContent=`${bandlimitLabel(result.info)} · ${result.info.feature_count} 特征 · r = ${result.info.rank}${samplingWarning?' · ⚠ 网格可能混叠':''}`;
+    $(`#subtitle-${id}`).textContent=`${bandlimitLabel(result.info)} · ${result.info.feature_count} 维${result.info.analysis_kind==='raw_only'?'':` · r = ${result.info.rank}`}${samplingWarning?' · ⚠ 网格可能混叠':''}`;
     $(`#coordinate-${id}`).textContent=coordinate({lon:result.point.lon,lat:result.point.lat});
   }
 }
@@ -295,7 +386,16 @@ function renderInspector() {
   for(const id of ids) {
   const slot=slots[id],r=slot.result;
   if(!r){$(`#point-metrics-${id}`).innerHTML='<p class="hint">等待真实锚点特征与敏感度。</p>';$(`#point-features-${id}`).textContent='等待 API。';$(`#diagnostics-${id}`).textContent='等待 API。';continue;}
-  const p=r.point,info=r.info,values=p.eigenvalues,defined=p.metric!==null&&values.every(v=>v!==null),hi=defined?Math.max(...values):null,lo=defined?Math.min(...values):null;
+  const p=r.point,info=r.info;
+  if(info.analysis_kind==='raw_only') {
+    const pe=info.representation_stage==='voronoi_pe';
+    $(`#point-metrics-${id}`).innerHTML=`<p class="hint">${id.toUpperCase()} 图像锚点：${esc(coordinate(p))}</p>${metricRow(pe?'可学习 Voronoi PE 维度':'最终位置嵌入维度',String(info.feature_count))}${metricRow('原始向量长度',format(p.raw_norm,5))}<p class="hint">${pe?'此表示是软 Voronoi 站点向量的加权和，尚未经过语义 token 与 MLP；站点参数仍由卫星影像监督学习。':'此向量经过 Voronoi PE、语义 token 与 MLP，是完整编码器输出。'}当前仅比较原始向量余弦相似度；局部球面敏感度、共同空间秩与频谱未计算。</p>`;
+    $(`#point-features-${id}`).innerHTML=p.features.map((value,index)=>`<div class="feature-row"><span>${index} · ${pe?'TTE PE':'TTE 最终嵌入'}维度</span><span>${format(value,6)}</span></div>`).join('');
+    $(`#diagnostics-${id}`).innerHTML=[...diagnosticRows(info).map(([label,value])=>metricRow(label,value)),metricRow('评价（s）',format(info.evaluation_seconds)),
+      `<p class="hint">官方 TTE 预训练位置编码器；仅坐标输入参与推理，当前页面不读取卫星影像。${pe?'此视图取语义 token 与 MLP 前的站点加权表示。':'此视图取完整编码器最终输出。'}单通道形状不代表特征重要性或预测性能。</p>`].join('');
+    continue;
+  }
+  const values=p.eigenvalues,defined=p.metric!==null&&values.every(v=>v!==null),hi=defined?Math.max(...values):null,lo=defined?Math.min(...values):null;
   $(`#point-metrics-${id}`).innerHTML=`<p class="hint">${id.toUpperCase()} 图像锚点：${esc(coordinate(p))}${slot.phase!=='fresh'?' · 上次完成结果，待更新':''}</p>
     <div class="sensitivity">${sensitivityEllipse(p)}<div><div class="big-value">${format(p.sensitivity,5)}</div><div class="metric-caption">局部敏感度 tr(M)/r<br>切向角度以弧度计 · 非预测精度</div></div></div>
     ${metricRow('锚点归一化响应 C(x₀)/r',format(p.energy,5))}${metricRow('M 特征值（未按秩归一化）',values.map(v=>format(v,4)).join(' / '))}${metricRow('方向特征值之比',!defined?'未定义':lo>1e-14?format(hi/lo):'奇异 / 不定义')}
@@ -313,10 +413,16 @@ function renderInspector() {
   ].join('');
   }
 }
-function renderAll() {renderMode();renderNativeViews();renderLocalViews();renderLayers();renderFixedDiagnostics();renderBudget();renderCharts();renderInspector();ids.forEach(renderChannelDescription);}
+function renderAll() {renderMode();renderNativeViews();renderLocalViews();renderGeometryViews();renderLayers();renderFixedDiagnostics();renderBudget();renderCharts();renderInspector();ids.forEach(renderChannelDescription);}
 
 function bindControls() {
   $$('[data-mode]').forEach(el=>el.addEventListener('click',()=>activateMode(el.dataset.mode)));
+  $('#geometry-metric').addEventListener('change',()=>{state.view.geometryMetric=$('#geometry-metric').value;renderGeometryViews();renderLayers();});
+  for(const selector of ['#geometry-step','#geometry-grid'])$(selector).addEventListener('change',()=>{
+    state.view.geometryStep=Number($('#geometry-step').value);state.view.geometryGrid=Number($('#geometry-grid').value);
+    for(const id of ids){geometrySlots[id].gate.invalidate();geometrySlots[id].result=null;geometrySlots[id].signature=null;geometrySlots[id].busy=false;requestGeometry(id);}
+    renderGeometryViews();renderLayers();
+  });
   $('#point-panel').addEventListener('click',event=>{
     const item=event.target.closest('[data-feature-index]');if(!item)return;
     const id=item.dataset.slot,index=Number(item.dataset.featureIndex);
@@ -370,7 +476,10 @@ function hydrateControls() {
   $('#grid-size').value=nlat;$('#band-min').value=state.band.min;$('#band-max').value=state.band.max;
   for(const [selector,key] of [['#sync-camera','cameraLinked'],['#lock-colors','colorsLocked'],['#show-region','showRegion'],['#show-centers','showCenters'],['#show-neighborhood','showNeighborhood']])$(selector).checked=state.view[key];
   $('#profile-kind').value=state.view.profile;
-  if(['local','relation'].includes(state.view.mode))activateMode(state.view.mode);renderAll();
+  $('#geometry-metric').value=state.view.geometryMetric;
+  $('#geometry-step').value=state.view.geometryStep;
+  $('#geometry-grid').value=state.view.geometryGrid;
+  if(['local','relation','geometry'].includes(state.view.mode))activateMode(state.view.mode);renderAll();
 }
 function download(blob,name) {
   const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
@@ -382,7 +491,7 @@ function exportJSON() {
   for(const id of ids)if(!readConfig(id,true)){selectConfigTab(id);return;}
   const workspace=structuredClone(state);
   for(const id of ids) {const camera=slots[id].globe?.cameraState();if(camera)workspace.slots[id].camera=camera;}
-  workspace.exportedAt=new Date().toISOString();workspace.measure='原始 PE 余弦相似度直接使用 φ；共同空间量使用 dμ=dΩ/(4π)';workspace.purpose='固定前端表示几何；不代表预测精度';
+  workspace.exportedAt=new Date().toISOString();workspace.measure='原始向量余弦相似度直接使用 φ；固定前端的共同空间量使用 dμ=dΩ/(4π)';workspace.purpose='固定前端与预训练 TTE 的表示几何；不代表预测精度';
   workspace.lastCompleted=Object.fromEntries(ids.map(id=>[id,{phase:slots[id].phase,request:slots[id].shownRequest,info:slots[id].result?.info??null}]));
   download(new Blob([JSON.stringify(workspace,null,2)],{type:'application/json'}),filename('json'));toast('JSON 已导出：含当前配置与上次完成结果身份。');
 }
@@ -399,6 +508,9 @@ function wrapText(ctx,text,x,y,maxWidth,lineHeight) {
   let line='';for(const ch of text){if(ch==='\n'){ctx.fillText(line,x,y);y+=lineHeight;line='';continue;}if(ctx.measureText(line+ch).width>maxWidth){ctx.fillText(line,x,y);y+=lineHeight;line='';}line+=ch;}if(line)ctx.fillText(line,x,y);return y+lineHeight;
 }
 async function exportPNG() {
+  if(state.view.mode==='geometry' && $('#png-theme').value==='paper'){
+    globalError('位置几何诊断的浅色论文图暂未实现；请选“屏幕深色 · 地球视角”导出当前几何图层。');return;
+  }
   if($('#png-theme').value==='paper')return exportPaperPNG();
   if(ids.some(id=>!slots[id].result||!slots[id].globe)){globalError('需要两个地球均有成功返回的真实数值结果，才能导出比较 PNG。');return;}
   const button=$('#export-png');button.disabled=true;
@@ -418,13 +530,13 @@ async function exportPNG() {
     ctx.fillStyle='#9ec7bc';ctx.font='15px system-ui,sans-serif';wrapText(ctx,measure,40,85,1520,23);
     for(const [index,snapshot] of snapshots.entries()) {
       const x=40+index*780;ctx.fillStyle=index===0?'#71dec4':'#8aaff5';ctx.font='19px system-ui,sans-serif';ctx.fillText(`${snapshot.id.toUpperCase()} · ${configurationName(snapshot.request.config)}`,x,139);
-      ctx.fillStyle='#94aabc';ctx.font='14px system-ui,sans-serif';ctx.fillText(`${bandlimitLabel(snapshot.info)} · ${snapshot.info.feature_count} 特征 · r ${snapshot.info.rank} · ${snapshot.phase==='fresh'?'当前配置':'旧图 / 待更新'}`,x,166);
+      ctx.fillStyle='#94aabc';ctx.font='14px system-ui,sans-serif';ctx.fillText(`${bandlimitLabel(snapshot.info)} · ${snapshot.info.feature_count} 维${snapshot.info.analysis_kind==='raw_only'?'':` · r ${snapshot.info.rank}`} · ${snapshot.phase==='fresh'?'当前配置':'旧图 / 待更新'}`,x,166);
       const scale=Math.min(740/snapshot.canvas.width,470/snapshot.canvas.height),w=snapshot.canvas.width*scale,h=snapshot.canvas.height*scale;
       ctx.drawImage(snapshot.canvas,x+(740-w)/2,177+(470-h)/2,w,h);
       ctx.font='14px system-ui,sans-serif';ctx.fillStyle='#a8bfcd';ctx.fillText(`锚点 ${coordinate(snapshot.request.anchor)}`,x,675);
       if(key==='coordinate') {
         ctx.fillStyle='#b6d0c6';ctx.font='12px system-ui,sans-serif';
-        for(const [row,marker] of boundaryMarkers(snapshot.info.boundary_diagnostics).entries()) {
+        for(const [row,marker] of boundaryMarkers(snapshot.info.boundary_diagnostics,boundaryTolerance(snapshot.info)).entries()) {
           const status={consistent:'一致',different:'有差异',tiny:'极小幅值，谨慎',unknown:'未计算'}[marker.status];
           ctx.fillText(`${marker.label}：${status} · 相对差 ${format(marker.value,4)}`,x,696+row*18);
         }
@@ -442,7 +554,7 @@ async function exportPNG() {
     if(spectrumImage)ctx.drawImage(spectrumImage,40,790,490,304);
     if(profileImage){const scale=Math.min(980/profileImage.width,290/profileImage.height);ctx.drawImage(profileImage,575,800,profileImage.width*scale,profileImage.height*scale);}
     let y=1138;ctx.fillStyle='#b6d0c6';ctx.font='13px system-ui,sans-serif';
-    y=wrapText(ctx,'原始 PE 余弦直接比较 φ；共同空间相似度、能量与频谱使用全球面积内积 dμ=dΩ/(4π)。图示为固定前端表示几何，不是预测精度。分带平方和不含频带间交叉项，不能逐点相加还原 C。相似度可能掩盖小范数处的幅度衰减，灰暗遮罩 / 剖面断线为未定义。',40,y,1520,21);
+    y=wrapText(ctx,`原始向量余弦直接比较 φ；固定前端的共同空间相似度、能量与频谱使用全球面积内积 dμ=dΩ/(4π)。${snapshots.some(s=>s.info.analysis_kind==='raw_only')?'TTE 为卫星影像监督的预训练嵌入，未计算共同空间指标与频谱。':'图示为固定前端表示几何。'}图示不是预测精度。分带平方和不含频带间交叉项，不能逐点相加还原 C。相似度可能掩盖小范数处的幅度衰减，灰暗遮罩 / 剖面断线为未定义或未计算。`,40,y,1520,21);
     ctx.fillStyle='#829bac';ctx.font='12px ui-monospace,monospace';
     for(const text of meta)y=wrapText(ctx,text,40,y+14,1520,19);
     ctx.fillStyle='#658594';ctx.fillText(`导出 ${new Date().toISOString()} · 配置和图像来自上次完成请求；完整重放请同时导出 JSON。`,40,Math.max(y+20,height-25));

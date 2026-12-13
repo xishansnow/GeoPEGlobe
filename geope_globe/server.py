@@ -99,7 +99,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path not in {'/api/evaluate', '/api/export/figure'}:
+        if path not in {'/api/evaluate', '/api/geometry', '/api/export/figure'}:
             return self.send(404, {'error': '未知接口'})
         origin = self.headers.get('Origin')
         if origin and urlparse(origin).netloc != self.headers.get('Host'):
@@ -119,7 +119,10 @@ class Handler(BaseHTTPRequestHandler):
         if not SLOTS.acquire(blocking=False):
             return self.send(503, {'error': '数值服务正在处理两个请求，请稍候重试'})
         try:
-            if path == '/api/export/figure':
+            if path == '/api/geometry':
+                from geope_globe.src.geometry_diagnostics import compute as geometry_compute
+                result = geometry_compute(body)
+            elif path == '/api/export/figure':
                 if not isinstance(body, dict) or body.get('theme') != 'paper' or body.get('layer') not in {
                         'raw_similarity', 'similarity', 'kernel', 'energy', 'channel', 'region', 'centers'} or \
                         not isinstance(body.get('requests'), list) or len(body['requests']) != 2 or \
