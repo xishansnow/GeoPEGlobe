@@ -508,6 +508,7 @@ function wrapText(ctx,text,x,y,maxWidth,lineHeight) {
   let line='';for(const ch of text){if(ch==='\n'){ctx.fillText(line,x,y);y+=lineHeight;line='';continue;}if(ctx.measureText(line+ch).width>maxWidth){ctx.fillText(line,x,y);y+=lineHeight;line='';}line+=ch;}if(line)ctx.fillText(line,x,y);return y+lineHeight;
 }
 async function exportPNG() {
+  globalError('');
   if(state.view.mode==='geometry' && $('#png-theme').value==='paper'){
     globalError('位置几何诊断的浅色论文图暂未实现；请选“屏幕深色 · 地球视角”导出当前几何图层。');return;
   }
@@ -580,7 +581,8 @@ async function exportPaperPNG() {
     const blob=await response.blob();
     download(blob,filename('png').replace(/\.png$/,'-paper.png'));
     toast('论文浅色 PNG 已导出：全球经纬图、A/B 数值图层及配置摘要。');
-  }finally{button.disabled=false;}
+  }catch(error){globalError(`论文 PNG 导出失败：${error.message}`);}
+  finally{button.disabled=false;}
 }
 
 async function boot() {
